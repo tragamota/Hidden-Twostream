@@ -1,39 +1,34 @@
 import torch
 import torch.nn.functional as F
 
+
 class WarpTransformation(torch.nn.Module):
-    def __init__(self):
-        super(WarpTransformation, self).__init__()
+    """Sample frame t+1 at (x + u, y + v) in pixel coordinates."""
+
+    def _cache_grid(self, key, h, w, device):
+        y, x = torch.meshgrid(
+            torch.arange(h, device=device, dtype=torch.float32),
+            torch.arange(w, device=device, dtype=torch.float32),
+            indexing="ij",
+        )
+        # Match scalar division in the original warp. CUDA multiplies by
+        # the reciprocal, which matters near integer sampling positions.
+        dx, dy = max(w - 1, 1), max(h - 1, 1)
+        grid = torch.stack((2 * x / dx - 1, 2 * y / dy - 1), dim=-1)
+        scale = (2 / dx, 2 / dy) if device.type == "cuda" else (dx / 2, dy / 2)
+        self.register_buffer(f"grid_{key}", grid.unsqueeze(0), persistent=False)
+        self.register_buffer(f"scale_{key}", x.new_tensor(scale), persistent=False)
 
     def forward(self, image, flow):
-        B, C, H, W = image.shape
-
-        y, x = torch.meshgrid(
-            torch.arange(0, H, device=image.device),
-            torch.arange(0, W, device=image.device),
-            indexing='ij'
+        h, w = image.shape[-2:]
+        key = f"{image.device.type}_{h}x{w}"
+        if not hasattr(self, f"grid_{key}"):
+            self._cache_grid(key, h, w, image.device)
+        grid = getattr(self, f"grid_{key}")
+        scale = getattr(self, f"scale_{key}")
+        offsets = flow.movedim(1, -1)
+        offsets = offsets * scale if image.is_cuda else offsets / scale
+        # A single [1, H, W, 2] grid broadcasts across all frame pairs.
+        return F.grid_sample(
+            image, grid + offsets, mode="bilinear", padding_mode="zeros", align_corners=True
         )
-
-        x = 2.0 * x.float() / (W - 1) - 1.0
-        y = 2.0 * y.float() / (H - 1) - 1.0
-
-        base_grid = torch.stack((x, y), dim=-1)   # H × W × 2
-        base_grid = base_grid.unsqueeze(0).repeat(B, 1, 1, 1)
-
-        flow_norm = torch.zeros_like(flow)
-        flow_norm[:, 0, :, :] = 2.0 * flow[:, 0, :, :] / (W - 1)
-        flow_norm[:, 1, :, :] = 2.0 * flow[:, 1, :, :] / (H - 1)
-
-        flow_norm = flow_norm.permute(0, 2, 3, 1)
-
-        sampling_grid = base_grid + flow_norm
-
-        warped_image = F.grid_sample(
-            image,
-            sampling_grid,
-            mode="bilinear",
-            padding_mode="border",
-            align_corners=False
-        )
-
-        return warped_image

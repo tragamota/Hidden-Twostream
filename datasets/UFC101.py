@@ -40,20 +40,21 @@ class ConsecutiveVideoSampler:
 
 class UFC101(Dataset):
 
-    def __init__(self, samples, root_dir, sampler, transform=None):
+    def __init__(self, samples, root_dir, sampler, transform=None, *, decoder_threads=4):
         self.samples = samples
         self.dir = root_dir
         self.sampler = sampler
         self.transform = transform
+        self.decoder_threads = decoder_threads
 
     def __len__(self):
         return len(self.samples)
 
-    def __getitem__(self, idx):
-        video_path = os.path.join(self.dir, self.samples.iloc[idx, 0])
-        label = self.samples.iloc[idx, 1] - 1
+    def __getitem__(self, index):
+        video_path = os.path.join(self.dir, self.samples.iloc[index, 0])
+        label = self.samples.iloc[index, 1] - 1
 
-        decoder = VideoDecoder(video_path, num_ffmpeg_threads=4, seek_mode="approximate")
+        decoder = VideoDecoder(video_path, num_ffmpeg_threads=self.decoder_threads, seek_mode="approximate")
 
         frame_sample_indices = self.sampler(decoder.metadata.num_frames)
 
